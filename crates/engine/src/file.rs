@@ -39,7 +39,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use metriccraft_data::Table;
-use metriccraft_data::source::Bytes;
+use metriccraft_data::source::{Bytes, File};
 use metriccraft_file::cache::{self, Meta, Provenance};
 use metriccraft_file::escape::file_stems;
 use metriccraft_file::local::{self, Remaps};
@@ -158,6 +158,84 @@ const OPEN: &str = "file.open";
 const SAVE: &str = "file.save";
 const SAVE_AS: &str = "file.saveAs";
 
+const BROWSER_SOURCES: &str = "browser-sources/";
+const BROWSER_SOURCE_LIMIT: usize = 32 << 20;
+const BROWSER_SOURCES_LIMIT: usize = 96 << 20;
+
+fn source_part(filename: &str, bytes: &[u8]) -> String {
+    let hash = metriccraft_file::manifest::hash(bytes);
+    let hex = hash.strip_prefix("sha256:").unwrap_or(&hash);
+    format!("{BROWSER_SOURCES}{hex}/{filename}")
+}
+
+pub(crate) fn browser_source_name(doc: &Document, filename: &str, bytes: &[u8]) -> Result<String> {
+    let bad = |message: &str| invalid(crate::load::GET_DATA, message.into());
+    let extension = Path::new(filename)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(str::to_ascii_lowercase);
+    if filename.contains('/')
+        || filename.len() > 255
+        || !matches!(
+            extension.as_deref(),
+            Some("csv" | "tsv" | "txt" | "xlsx" | "parquet")
+        )
+    {
+        return Err(bad("choose a CSV, Excel or Parquet file"));
+    }
+    if bytes.len() > BROWSER_SOURCE_LIMIT {
+        return Err(bad("each source file must be 32 MiB or smaller"));
+    }
+    let name = source_part(filename, bytes);
+    metriccraft_file::manifest::check_part(&name).map_err(|message| bad(&message))?;
+    let mut used = bytes.len();
+    let mut seen = BTreeSet::from([name.as_str()]);
+    for query in &doc.queries {
+        if let File::Bytes { name, bytes } = query.source.file()
+            && seen.insert(name.as_str())
+        {
+            used = used.saturating_add(bytes.len());
+        }
+    }
+    if used > BROWSER_SOURCES_LIMIT {
+        return Err(bad("a report may embed up to 96 MiB of source files"));
+    }
+    Ok(name)
+}
+
+/// Reattach sources from verified Package parts before assessing Data cache provenance.
+fn restore_sources(project: &mut Project, preserved: &mut Preserved) -> Result<usize> {
+    let mut embedded = BTreeMap::<String, Bytes>::new();
+    let mut total = 0usize;
+    for query in &mut project.queries {
+        let file = query.source.file_mut();
+        let name = file.path();
+        if !name.starts_with(BROWSER_SOURCES) {
+            continue;
+        }
+        if let Some(bytes) = preserved.take_part(&name) {
+            total = total.saturating_add(bytes.len());
+            let filename = name.rsplit('/').next().unwrap_or_default();
+            if bytes.len() > BROWSER_SOURCE_LIMIT
+                || total > BROWSER_SOURCES_LIMIT
+                || name != source_part(filename, &bytes)
+            {
+                return Err(Error::File(metriccraft_file::Error::Package(
+                    "invalid or oversized embedded source file".into(),
+                )));
+            }
+            embedded.insert(name.clone(), bytes.into());
+        }
+        if let Some(bytes) = embedded.get(&name) {
+            *file = File::Bytes {
+                name,
+                bytes: bytes.clone(),
+            };
+        }
+    }
+    Ok(total)
+}
+
 impl App {
     /// Where the document was opened from or last saved to.
     pub fn location(&self) -> Option<&Location> {
@@ -177,15 +255,49 @@ impl App {
     /// The document as `.mcraft` Package bytes, with its Data cache (the web build's Save: a
     /// download).
     pub fn package_bytes(&self) -> Result<Vec<u8>> {
-        let files = self.package_files(None, true)?;
+        let mut files = self.package_files(None, true)?;
+        let mut manifest = metriccraft_file::manifest::Manifest::parse(
+            files.get(MANIFEST).map_or(&[][..], Vec::as_slice),
+        )
+        .map_err(Error::File)?;
+        for query in &self.document().queries {
+            if let File::Bytes { name, bytes } = query.source.file()
+                && name.starts_with(BROWSER_SOURCES)
+                && !files.contains_key(name)
+            {
+                manifest
+                    .parts
+                    .insert(name.clone(), metriccraft_file::manifest::hash(bytes));
+                files.insert(name.clone(), bytes.to_vec());
+            }
+        }
+        files.insert(MANIFEST.into(), manifest.print());
         metriccraft_file::pack(&files).map_err(Error::File)
+    }
+
+    /// Identifies the document state captured for an asynchronous browser save.
+    pub fn document_revision(&self) -> u64 {
+        self.version
+    }
+
+    /// Marks a browser save as clean only while the saved revision is current.
+    pub fn mark_package_saved(&mut self, revision: u64) {
+        if revision == self.version {
+            self.clean = Some(revision);
+        }
     }
 
     /// Package reading limits: the Data cache counts against the memory cap.
     fn package_limits(&self) -> Limits {
+        let defaults = Limits::default();
         Limits {
             cache: u64::try_from(self.memory_cap()).unwrap_or(u64::MAX),
-            ..Limits::default()
+            bytes: if cfg!(target_arch = "wasm32") {
+                128 << 20
+            } else {
+                defaults.bytes
+            },
+            ..defaults
         }
     }
 
@@ -284,8 +396,13 @@ impl App {
         recovered: Option<&BTreeSet<String>>,
     ) -> Result {
         let recorded = |name: &String| recovered.is_some_and(|r| r.contains(name));
-        let (mut project, preserved) =
+        let (mut project, mut preserved) =
             metriccraft_file::decode(&files, root).map_err(Error::File)?;
+        let source_bytes = if location.is_none() && matches!(from, CacheFrom::Files) {
+            restore_sources(&mut project, &mut preserved)?
+        } else {
+            0
+        };
         let mut problems = Vec::new();
         let remaps = match &location {
             Some(Location::Folder(p)) => local::read_paths(&root_of(p)).unwrap_or_else(|e| {
@@ -302,7 +419,7 @@ impl App {
             ..Document::default()
         };
         let mut saved = BTreeMap::new();
-        let mut used = 0usize;
+        let mut used = source_bytes;
         let mut fresh = BTreeSet::new();
         let mut stale_data = 0usize;
         let mut cache_problems = Vec::new();

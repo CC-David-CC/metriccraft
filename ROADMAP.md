@@ -46,6 +46,8 @@ Control channel → MCP server → web build → fuzz soak, acceptance run and v
 
 ## Progress log
 
+- **2026-11-23** — WebOS browser preview. The report editor uses the WebOS Files picker for data
+  imports and saves a native Package with embedded data sources and the Data cache.
 - **2026-10-16** — M6.3: headless `metriccraft-cli` (`describe`, `refresh`, `dax`, `render`,
   `run`, `script`, `commands`; [`docs/cli.md`](docs/cli.md)).
 - **2026-10-16** — M6.2: Read commands (`dax.evaluate`, `document.describe`, `page.render`),

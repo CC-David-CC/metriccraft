@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
+use metriccraft_data::source::File;
 use metriccraft_data::{Preview, Query, Table, default_memory_cap};
 use metriccraft_model::Model;
 use serde_json::Value;
@@ -208,10 +209,30 @@ impl App {
         self.memory_cap = bytes;
     }
 
-    /// Bytes of column data held: every distinct buffer of the document, undo and redo
+    /// Bytes of column data and in-memory sources held across the document, undo and redo
     /// (snapshots share buffers, so each is counted once). What the memory cap is checked against.
     pub fn memory(&self) -> usize {
         Held::new(steps(&self.undo, &self.redo).chain([&self.doc])).total
+    }
+
+    /// Get Data from a browser-selected CSV, workbook or Parquet file.
+    pub fn import_file(&mut self, filename: &str, bytes: Vec<u8>, params: &Value) -> Result {
+        let id = crate::load::GET_DATA;
+        let command = self
+            .command(id)
+            .ok_or_else(|| Error::UnknownCommand(id.into()))?;
+        let name = crate::file::browser_source_name(self.document(), filename, &bytes)?;
+        self.notice = None;
+        self.label = Origin::Ui.label(command.label);
+        self.last_move = None;
+        crate::load::get_file(
+            self,
+            params,
+            File::Bytes {
+                name,
+                bytes: bytes.into(),
+            },
+        )
     }
 
     pub fn commands(&self) -> &'static [Command] {
@@ -587,9 +608,20 @@ impl Held {
     }
 }
 
-/// `doc`'s column buffers, each once.
+/// `doc`'s column and source buffers, each once.
 fn distinct(doc: &Document) -> HashMap<usize, usize> {
-    doc.tables.iter().flat_map(Table::buffers).collect()
+    doc.tables
+        .iter()
+        .flat_map(Table::buffers)
+        .chain(
+            doc.queries
+                .iter()
+                .filter_map(|query| match query.source.file() {
+                    File::Bytes { bytes, .. } => Some((bytes.as_ptr() as usize, bytes.len())),
+                    File::Path(_) => None,
+                }),
+        )
+        .collect()
 }
 
 #[cfg(test)]

@@ -146,6 +146,12 @@ impl Source {
         }
     }
 
+    pub fn file_mut(&mut self) -> &mut File {
+        match self {
+            Self::Csv { file, .. } | Self::Parquet { file } | Self::Excel { file, .. } => file,
+        }
+    }
+
     /// Streams at most `rows` rows into `sink` (reading stops there), holding at most `limit`
     /// bytes; `name` (the Query's) labels errors. Returns the Cell errors found in the file
     /// itself (Excel error cells, read as blank).

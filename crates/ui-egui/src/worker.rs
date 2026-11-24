@@ -258,6 +258,30 @@ impl Engine {
         run(&mut self.app, &self.shared, &mut self.seq, job);
     }
 
+    /// The embedded browser app and UI share the synchronous wasm engine.
+    #[cfg(target_arch = "wasm32")]
+    pub fn browser_app(&self) -> &App {
+        &self.app
+    }
+
+    /// Applies a browser file operation and publishes the resulting UI snapshot.
+    #[cfg(target_arch = "wasm32")]
+    pub fn browser_file(
+        &mut self,
+        id: &str,
+        apply: impl FnOnce(&mut App) -> metriccraft_engine::Result,
+    ) -> metriccraft_engine::Result {
+        apply(&mut self.app)?;
+        self.seq = self.seq.wrapping_add(1);
+        let mut shared = lock(&self.shared);
+        shared.snap = Arc::new(Snapshot::of(&mut self.app, self.seq));
+        shared.events.push(Event::Done {
+            id: id.into(),
+            notice: self.app.notice().map(str::to_string),
+        });
+        Ok(())
+    }
+
     /// A click in Visual `visual` at its logical `x`, `y`; `add` is Ctrl (cross-filter).
     pub fn click(&mut self, page: &str, visual: &str, x: f32, y: f32, add: bool) {
         let job = Job::Click {

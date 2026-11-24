@@ -23,7 +23,7 @@ pub use app::{App, Document, MAX_BATCH, Origin, UNDO_LIMIT};
 pub use cmd::{COMMANDS, Command, Run, reference};
 pub use diagram::Diagram;
 pub use file::Location;
-pub use load::{LoadReport, Loaded, excel_items, query_m};
+pub use load::{LoadReport, Loaded, excel_items, excel_items_bytes, query_m};
 pub use metriccraft_data::step::Step;
 pub use metriccraft_data::{Preview, Progress};
 pub use recovery::{DEFAULT_AUTOSAVE_MINUTES, MAX_AUTOSAVE_MINUTES, RecoveryInfo, recovery_dir};

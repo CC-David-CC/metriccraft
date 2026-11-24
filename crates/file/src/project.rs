@@ -123,6 +123,11 @@ impl Preserved {
     pub fn is_empty(&self) -> bool {
         self.manifest.is_empty() && self.parts.is_empty() && self.trees.is_empty()
     }
+
+    /// Takes a verified part that an embedding app knows how to handle.
+    pub fn take_part(&mut self, path: &str) -> Option<Vec<u8>> {
+        self.parts.remove(path)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]

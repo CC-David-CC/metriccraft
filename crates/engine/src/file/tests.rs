@@ -416,6 +416,34 @@ fn the_web_build_opens_and_saves_package_bytes() {
 }
 
 #[test]
+fn a_browser_source_remains_refreshable_after_reopening() {
+    let mut app = App::new();
+    app.import_file(
+        "Sales.csv",
+        b"Region,Amount\nNorth,25\nSouth,17\n".to_vec(),
+        &json!({"kind": "csv"}),
+    )
+    .unwrap();
+    let saved = app.document_revision();
+    let bytes = app.package_bytes().unwrap();
+    app.run("edit.undo", &Value::Null).unwrap();
+    app.mark_package_saved(saved);
+    assert!(
+        app.is_dirty(),
+        "a delayed save must leave newer changes dirty"
+    );
+
+    let mut reopened = App::new();
+    reopened.open_package_bytes(&bytes).unwrap();
+    assert!(!reopened.is_dirty());
+    assert!(reopened.document().stale.is_empty());
+    assert_eq!(reopened.document().tables.first().unwrap().rows(), 2);
+    assert_eq!(reopened.package_bytes().unwrap(), bytes);
+    reopened.run("home.refresh", &Value::Null).unwrap();
+    assert_eq!(reopened.document().tables.first().unwrap().rows(), 2);
+}
+
+#[test]
 fn an_interrupted_save_is_reported_and_recoverable() {
     let dir = Dir::new();
     let mut app = app(&dir);

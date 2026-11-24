@@ -84,6 +84,9 @@ pub enum FileAsk {
 /// Shows a dialog and answers through the receiver: the path, or `None` if cancelled.
 pub type FileHook = Box<dyn Fn(FileAsk) -> std::sync::mpsc::Receiver<Option<PathBuf>>>;
 
+#[cfg(target_arch = "wasm32")]
+type BrowserFileHook = Box<dyn Fn(&'static str)>;
+
 /// Asking to save before the window closes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Closing {
@@ -134,6 +137,8 @@ pub struct Shell {
     region: Option<usize>,
     last_autosave: f64,
     file_hook: Option<FileHook>,
+    #[cfg(target_arch = "wasm32")]
+    browser_files: Option<BrowserFileHook>,
     /// A dialog shown for this command; its path becomes the command's `path`.
     picking: Option<(&'static Command, std::sync::mpsc::Receiver<Option<PathBuf>>)>,
     /// A workbook's sheets and tables being listed for Get Data: its path and the answer.
@@ -193,6 +198,8 @@ impl Shell {
             region: None,
             last_autosave: 0.0,
             file_hook: None,
+            #[cfg(target_arch = "wasm32")]
+            browser_files: None,
             picking: None,
             listing: None,
         }
@@ -239,6 +246,43 @@ impl Shell {
     pub fn with_file_dialogs(mut self, hook: FileHook) -> Self {
         self.file_hook = Some(hook);
         self
+    }
+
+    /// The host handles file commands with bytes instead of native paths.
+    #[cfg(target_arch = "wasm32")]
+    pub fn with_browser_files(mut self, hook: BrowserFileHook) -> Self {
+        self.browser_files = Some(hook);
+        self
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn browser_engine(&mut self) -> &mut Engine {
+        &mut self.engine
+    }
+
+    fn handles_file_action(&self, id: &str) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        return self.browser_files.is_some()
+            && matches!(
+                id,
+                "file.new" | "file.open" | "file.save" | "file.saveAs" | "home.getData"
+            );
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = id;
+            false
+        }
+    }
+
+    fn offer_file_action(&self, id: &'static str) -> bool {
+        if !self.handles_file_action(id) {
+            return false;
+        }
+        #[cfg(target_arch = "wasm32")]
+        if let Some(hook) = &self.browser_files {
+            hook(id);
+        }
+        true
     }
 
     /// Asks for a path with a native dialog if there is one for this command.
@@ -377,10 +421,16 @@ impl Shell {
             Action::Run(c, params) => {
                 self.form = None;
                 self.palette = None;
-                self.engine.run(c.id, params);
+                if !self.offer_file_action(c.id) {
+                    self.engine.run(c.id, params);
+                }
             }
             Action::Form(c) => {
                 self.palette = None;
+                if self.offer_file_action(c.id) {
+                    self.form = None;
+                    return;
+                }
                 let kind = match c.id {
                     "modeling.newMeasure" => Some(formula::Kind::Measure),
                     "modeling.newColumn" => Some(formula::Kind::Column),
@@ -562,11 +612,12 @@ impl Shell {
                 continue;
             };
             // Keys that act on a selection (F2, Delete) belong to the Views that have one.
-            if c.params.iter().any(|p| p.required) {
+            if c.params.iter().any(|p| p.required) && !self.handles_file_action(c.id) {
                 continue;
             }
             if self.snap.enabled(self.commands, c.id)
                 && ctx.input_mut(|i| i.consume_shortcut(&shortcut))
+                && !self.offer_file_action(c.id)
             {
                 self.engine.run(c.id, json!({}));
             }

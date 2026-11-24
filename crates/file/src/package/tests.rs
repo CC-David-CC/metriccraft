@@ -35,7 +35,7 @@ fn entries_are_sorted_dated_1980_and_parquet_is_stored() {
     let bytes = pack(&files()).unwrap();
     let mut zip = ZipArchive::new(Cursor::new(bytes.as_slice())).unwrap();
     let names: Vec<String> = (0..zip.len())
-        .map(|i| zip.by_index(i).unwrap().name().to_string())
+        .map(|i| zip.by_index(i).unwrap().name().unwrap().into_owned())
         .collect();
     let mut sorted = names.clone();
     sorted.sort();
@@ -43,12 +43,13 @@ fn entries_are_sorted_dated_1980_and_parquet_is_stored() {
     for i in 0..zip.len() {
         let e = zip.by_index(i).unwrap();
         assert_eq!(e.last_modified(), Some(DateTime::DEFAULT));
-        let want = if e.name().ends_with(".parquet") {
+        let name = e.name().unwrap();
+        let want = if name.ends_with(".parquet") {
             CompressionMethod::Stored
         } else {
             CompressionMethod::Deflated
         };
-        assert_eq!(e.compression(), want, "{}", e.name());
+        assert_eq!(e.compression(), want, "{name}");
         assert_eq!(e.unix_mode().map(|m| m & 0o777), Some(0o644));
     }
 }

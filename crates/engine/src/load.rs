@@ -77,9 +77,19 @@ pub struct Loaded {
     pub cell_errors: usize,
 }
 
-const GET_DATA: &str = "home.getData";
+pub(crate) const GET_DATA: &str = "home.getData";
 
 pub(crate) fn get_data(app: &mut App, params: &Value) -> Result {
+    let path = params
+        .get("path")
+        .and_then(Value::as_str)
+        .filter(|path| !path.is_empty())
+        .ok_or_else(|| invalid(GET_DATA, "`path` must be text".into()))?;
+    get_file(app, params, File::Path(path.into()))
+}
+
+/// Loads the supplied source through Get Data, either from disk or from a browser.
+pub(crate) fn get_file(app: &mut App, params: &Value, file: File) -> Result {
     let text = |key: &str| params.get(key).and_then(Value::as_str);
     let required = |key: &str| {
         text(key)
@@ -87,15 +97,14 @@ pub(crate) fn get_data(app: &mut App, params: &Value) -> Result {
             .ok_or_else(|| invalid(GET_DATA, format!("`{key}` must be text")))
     };
     let kind = required("kind")?;
-    let path = required("path")?;
+    let path = file.path();
     let culture = match text("culture") {
         // ponytail: the Project culture (from the OS) once Projects exist (M2).
         None => Culture::get("en-US"),
         Some(c) => Culture::get(c),
     }
     .ok_or_else(|| invalid(GET_DATA, "unknown `culture`".into()))?;
-    let file = File::Path(path.into());
-    let stem = Path::new(path)
+    let stem = Path::new(&path)
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned());
     let (source, default_name) = match kind {
@@ -135,7 +144,17 @@ pub(crate) fn get_data(app: &mut App, params: &Value) -> Result {
     }
     let progress = app.load_progress();
     progress.reset();
-    app.edit_loading(0, |doc, limit| {
+    let source_bytes = match source.file() {
+        File::Bytes { bytes, .. } => bytes.len(),
+        File::Path(_) => 0,
+    };
+    app.edit_loading(source_bytes, |doc, limit| {
+        let limit = limit.checked_sub(source_bytes).ok_or_else(|| {
+            Error::Data(metriccraft_data::Error::MemoryCap {
+                table: name.clone(),
+                limit,
+            })
+        })?;
         if doc.queries.iter().any(|q| q.name == name) || doc.tables.iter().any(|t| t.name() == name)
         {
             return Err(invalid(GET_DATA, format!("`{name}` already exists")));
@@ -191,13 +210,29 @@ pub fn excel_items(path: &str) -> Result<Vec<(String, &'static str)>> {
             message: e.to_string(),
         })
     })?;
-    let reader = std::io::BufReader::new(file);
-    let wb = metriccraft_data::source::xlsx::Workbook::open(
+    workbook_items(
         path,
-        reader,
+        std::io::BufReader::new(file),
         metriccraft_data::default_memory_cap(),
     )
-    .map_err(Error::Data)?;
+}
+
+/// The sheet and table names in an Excel workbook selected in a browser.
+pub fn excel_items_bytes(
+    name: &str,
+    bytes: &[u8],
+    limit: usize,
+) -> Result<Vec<(String, &'static str)>> {
+    workbook_items(name, std::io::Cursor::new(bytes), limit)
+}
+
+fn workbook_items(
+    name: &str,
+    reader: impl std::io::Read + std::io::Seek,
+    limit: usize,
+) -> Result<Vec<(String, &'static str)>> {
+    let wb =
+        metriccraft_data::source::xlsx::Workbook::open(name, reader, limit).map_err(Error::Data)?;
     let sheets = wb.sheets().into_iter().map(|s| (s, "sheet"));
     Ok(sheets
         .chain(wb.tables().into_iter().map(|t| (t, "table")))

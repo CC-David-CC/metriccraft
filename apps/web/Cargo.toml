@@ -10,3 +10,13 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+metriccraft-engine = { path = "../../crates/engine" }
+metriccraft-ui-egui = { path = "../../crates/ui-egui" }
+eframe = { workspace = true, features = ["default_fonts", "glow"] }
+egui = { workspace = true }
+serde_json = { workspace = true }
+wasm-bindgen = "=0.2.129"
+wasm-bindgen-futures = "=0.4.79"
+web-sys = { version = "=0.3.106", features = ["HtmlCanvasElement"] }

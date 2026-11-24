@@ -39,6 +39,25 @@ cargo run --release -p metriccraft-cli -- dax PROJECT 'EVALUATE Sales'  # no win
 On Linux the app needs a Wayland or X11 session. If OpenGL misbehaves, try the wgpu renderer:
 `cargo run --release -p metriccraft --no-default-features --features wgpu`.
 
+### WebOS browser preview
+
+The Office launcher opens the report editor in a browser with WebGL 2. Use **Get Data** to
+choose a CSV, Excel workbook or Parquet file from WebOS Files. Save the report as a `.mcraft`
+Package. It contains the report, the Data cache and a copy of each imported source so that
+**Refresh** can use the saved data after reopening. Each imported file can be up to 32 MiB.
+Reports can include up to 96 MiB of source files and the saved Package can be up to 128 MiB.
+
+Build the Rust browser module with the pinned toolchain, a Clang compiler with a wasm32 target
+for Parquet's Zstandard dependency, and wasm-bindgen CLI 0.2.129.
+
+```bash
+cargo build --locked --release -p metriccraft-web --target wasm32-unknown-unknown
+wasm-bindgen --target web --no-typescript --out-name metriccraft --out-dir dist target/wasm32-unknown-unknown/release/metriccraft-web.wasm
+```
+
+WebOS serves the generated module and WASM beside the Desktop adapter under
+`active-system/webos-app-bridges/metriccraft/`. The adapter supplies the Files picker and storage.
+
 Found a bug or a DAX result that differs from Power BI? Please
 [open an issue](https://github.com/UCS-Care-Group/metriccraft/issues). See
 [`CONTRIBUTING.md`](CONTRIBUTING.md) before sending code.

@@ -384,12 +384,17 @@ impl<R: Read + Seek> Workbook<R> {
 struct Parts(HashMap<String, String>);
 
 impl Parts {
-    fn new<R: Read + Seek>(zip: &ZipArchive<R>) -> Self {
-        Self(
-            zip.file_names()
-                .map(|n| (n.replace('\\', "/").to_ascii_lowercase(), n.to_string()))
-                .collect(),
-        )
+    fn new<R: Read + Seek>(zip: &ZipArchive<R>, name: &str) -> Result<Self> {
+        zip.file_names()
+            .map(|part| {
+                let part = part.map_err(|error| source(name, error.to_string()))?;
+                Ok((
+                    part.replace('\\', "/").to_ascii_lowercase(),
+                    part.into_owned(),
+                ))
+            })
+            .collect::<Result<_>>()
+            .map(Self)
     }
 
     fn name<'a>(&'a self, path: &'a str) -> &'a str {
@@ -609,7 +614,7 @@ fn check_package<R: Read + Seek>(
     only: Option<(&str, super::ExcelKind)>,
 ) -> Result<(Vec<TablePart>, Option<HashSet<String>>)> {
     let mut pkg = Package {
-        parts: Parts::new(zip),
+        parts: Parts::new(zip, name)?,
         zip,
         name,
         left: limit,
@@ -1639,7 +1644,7 @@ mod tests {
                 let mut f = zip.by_index(i).unwrap();
                 let mut data = Vec::new();
                 f.read_to_end(&mut data).unwrap();
-                (f.name().to_string(), data)
+                (f.name().unwrap().into_owned(), data)
             })
             .collect()
     }
