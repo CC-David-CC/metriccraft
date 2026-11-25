@@ -227,8 +227,11 @@ impl Form {
     pub fn show(&mut self, ui: &mut Ui, t: &Tokens, doc: &Document) -> Option<Action> {
         let mut action = None;
         let command = self.command;
+        let screen = ui.ctx().content_rect().size();
+        let width = (screen.x - 32.0).clamp(140.0, 440.0);
+        let compact = width < 440.0;
         let modal = egui::Modal::new(egui::Id::new(("form", command.id))).show(ui.ctx(), |ui| {
-            ui.set_width(440.0);
+            ui.set_width(width);
             ui.heading(command.label);
             ui.add_space(6.0);
             let table = self
@@ -241,26 +244,44 @@ impl Form {
                 .iter()
                 .find(|f| matches!(f.param.kind, Kind::Page) && f.set)
                 .map(|f| f.text.clone());
-            egui::Grid::new("form")
-                .num_columns(2)
-                .spacing([10.0, 8.0])
-                .show(ui, |ui| {
-                    for f in &mut self.fields {
-                        let p = f.param;
-                        if p.required {
-                            ui.label(p.name);
-                        } else {
-                            ui.checkbox(&mut f.set, p.name)
-                                .on_hover_text(Str::Optional.text());
-                        }
-                        ui.add_enabled_ui(f.set, |ui| {
-                            editor(ui, f, doc, table.as_deref(), page.as_deref());
-                        })
-                        .response
-                        .on_hover_text(p.doc);
+            let mut fields = |ui: &mut Ui| {
+                for f in &mut self.fields {
+                    let p = f.param;
+                    if p.required {
+                        ui.label(p.name);
+                    } else {
+                        ui.checkbox(&mut f.set, p.name)
+                            .on_hover_text(Str::Optional.text());
+                    }
+                    ui.add_enabled_ui(f.set, |ui| {
+                        editor(
+                            ui,
+                            f,
+                            doc,
+                            table.as_deref(),
+                            page.as_deref(),
+                            width.min(260.0),
+                        );
+                    })
+                    .response
+                    .on_hover_text(p.doc);
+                    if compact {
+                        ui.add_space(6.0);
+                    } else {
                         ui.end_row();
                     }
-                });
+                }
+            };
+            if compact {
+                egui::ScrollArea::vertical()
+                    .max_height((screen.y - 152.0).max(90.0))
+                    .show(ui, fields);
+            } else {
+                egui::Grid::new("form")
+                    .num_columns(2)
+                    .spacing([10.0, 8.0])
+                    .show(ui, &mut fields);
+            }
             ui.add_space(8.0);
             let problem = self.params().err();
             if let Some(problem) = &problem {
@@ -288,7 +309,14 @@ impl Form {
 
 /// The editor for one field: a list of the document's names where the kind names something, a
 /// checkbox for logical, a text box otherwise.
-fn editor(ui: &mut Ui, f: &mut Field, doc: &Document, table: Option<&str>, page: Option<&str>) {
+fn editor(
+    ui: &mut Ui,
+    f: &mut Field,
+    doc: &Document,
+    table: Option<&str>,
+    page: Option<&str>,
+    width: f32,
+) {
     let p = f.param;
     let names: Option<Vec<String>> = match p.kind {
         _ if f.choices.is_some() => f.choices.clone(),
@@ -323,7 +351,7 @@ fn editor(ui: &mut Ui, f: &mut Field, doc: &Document, table: Option<&str>, page:
         (_, Some(names)) if !names.is_empty() => {
             let r = egui::ComboBox::from_id_salt(("param", p.name))
                 .selected_text(f.text.as_str())
-                .width(260.0)
+                .width(width)
                 .show_ui(ui, |ui| {
                     for n in names {
                         ui.selectable_value(&mut f.text, n.clone(), n);
@@ -338,7 +366,7 @@ fn editor(ui: &mut Ui, f: &mut Field, doc: &Document, table: Option<&str>, page:
             } else {
                 egui::TextEdit::singleline(&mut f.text)
             };
-            let r = ui.add(edit.desired_width(260.0).hint_text(p.kind.word()));
+            let r = ui.add(edit.desired_width(width).hint_text(p.kind.word()));
             crate::icons::name(r, egui::WidgetType::TextEdit, p.name);
         }
     }

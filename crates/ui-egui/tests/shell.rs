@@ -15,20 +15,22 @@ fn harness() -> Harness<'static, Shell> {
 }
 
 fn harness_at(width: f32) -> Harness<'static, Shell> {
+    harness_size(egui::vec2(width, 800.0))
+}
+
+fn harness_size(size: egui::Vec2) -> Harness<'static, Shell> {
     let shell = Shell::new(
         Engine::new(App::new(), || {}),
         Prefs::default(),
         (None, Vec::new()),
     );
-    let mut h = Harness::builder()
-        .with_size(egui::vec2(width, 800.0))
-        .build_ui_state(
-            |ui, shell: &mut Shell| {
-                shell.logic(ui.ctx());
-                shell.ui(ui);
-            },
-            shell,
-        );
+    let mut h = Harness::builder().with_size(size).build_ui_state(
+        |ui, shell: &mut Shell| {
+            shell.logic(ui.ctx());
+            shell.ui(ui);
+        },
+        shell,
+    );
     h.run();
     h
 }
@@ -400,6 +402,60 @@ fn power_query_editor_previews_steps_and_closes() {
     h.get_by_label("Close editor").click();
     h.run();
     assert!(!h.state().query_editor_open());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn compact_power_query_edits_and_applies_a_query() {
+    let dir = std::env::temp_dir().join(format!("mcraft-compact-pq-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Sales.csv");
+    std::fs::write(&path, "Region,Qty\nNorth,2\nSouth,3\n").unwrap();
+    let width = 266.0;
+    let mut h = harness_size(egui::vec2(width, 442.0));
+    h.state_mut().run(
+        "home.getData",
+        serde_json::json!({"kind": "csv", "path": path}),
+    );
+    wait(&mut h, |s| s.snapshot().doc.queries.len() == 1);
+    h.get_by_label("Transform data").click();
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Queries").click();
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Sales");
+    h.get_by_role_and_label(Role::Button, "Applied Steps")
+        .click();
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Source").click();
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Preview").click();
+    h.run();
+    let until = Instant::now() + Duration::from_secs(10);
+    while h.query_by_label("Sales preview").is_none() && Instant::now() < until {
+        h.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    h.get_by_label("Sales preview");
+    h.get_by_role_and_label(Role::Button, "Remove Columns")
+        .click();
+    h.run();
+    let columns = h.get_by_role_and_label(Role::TextInput, "columns");
+    columns.focus();
+    columns.type_text("Qty");
+    h.run();
+    let run = h.get_by_role_and_label(Role::Button, "Run");
+    assert!(run.rect().left() >= 0.0 && run.rect().right() <= width);
+    run.click();
+    h.run();
+    wait(&mut h, |s| s.snapshot().doc.stale.contains("Sales"));
+    h.get_by_role_and_label(Role::Button, "Close & Apply")
+        .click();
+    h.run();
+    wait(&mut h, |s| {
+        s.snapshot().doc.tables[0].batch().num_columns() == 1
+    });
+    assert!(!h.state().query_editor_open());
+    assert!(!h.state().snapshot().doc.stale.contains("Sales"));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

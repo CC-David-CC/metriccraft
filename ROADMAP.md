@@ -59,5 +59,5 @@ Control channel → MCP server → web build → fuzz soak, acceptance run and v
 
 | Date       | Change                                                                  |
 |------------|-------------------------------------------------------------------------|
-| 2026-11-25 | Keep report views and panes reachable in narrow windows.                   |
+| 2026-11-25 | Keep report and Power Query editing reachable in narrow windows.          |
 | 2026-10-16 | First version: status, headline numbers, milestones, after v0.1, log.   |

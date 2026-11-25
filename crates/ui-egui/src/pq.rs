@@ -5,7 +5,7 @@
 
 use egui::text::{LayoutJob, TextFormat};
 use egui::{FontId, RichText, Ui};
-use metriccraft_engine::Command;
+use metriccraft_engine::{Command, Document, Step};
 use serde_json::{Value, json};
 
 use crate::grid::Grid;
@@ -38,9 +38,28 @@ pub struct QueryEditor {
     /// the last step.
     pub selected: Option<usize>,
     tab: usize,
+    pane: Pane,
     grid: Grid,
     /// The Preview last asked for, and after which snapshot.
     asked: Option<(String, Option<usize>, u64)>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Pane {
+    #[default]
+    Preview,
+    Queries,
+    Steps,
+    Script,
+}
+
+impl Pane {
+    const ALL: [(Self, Str); 4] = [
+        (Self::Preview, Str::QueryPreview),
+        (Self::Queries, Str::Queries),
+        (Self::Steps, Str::AppliedSteps),
+        (Self::Script, Str::QueryM),
+    ];
 }
 
 /// Applied Steps' names as Power Query shows them: a repeated name gets a number (`Changed
@@ -86,132 +105,216 @@ impl QueryEditor {
             self.query = doc.queries.first().map(|q| q.name.clone());
             self.selected = None;
         }
-        let query = self
-            .query
-            .as_deref()
-            .and_then(|n| doc.queries.iter().find(|q| q.name == n));
-        let steps = query.map(|q| q.steps.as_slice()).unwrap_or_default();
-        let selected = self
-            .selected
-            .filter(|s| *s <= steps.len())
-            .unwrap_or(steps.len());
-        // The Preview's step: `None` is the Source.
-        let at = selected.checked_sub(1);
-
+        let compact = ui.available_width() < 600.0;
         egui::Panel::top("pq-ribbon").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                for (i, (label, _)) in TABS.iter().enumerate() {
-                    if ui.selectable_label(self.tab == i, label.text()).clicked() {
-                        self.tab = i;
+            if let Some(request) = self.ribbon(ui, t, snap, commands, compact) {
+                out.push(request);
+            }
+            if compact {
+                ui.separator();
+                ui.horizontal_wrapped(|ui| {
+                    for (pane, label) in Pane::ALL {
+                        ui.selectable_value(&mut self.pane, pane, label.text());
                     }
-                }
-            });
-            let path = TABS.get(self.tab).map_or("", |(_, p)| p);
-            let groups = crate::ribbon::groups_at(commands, path);
-            if let Some(a) = crate::ribbon::show_groups(ui, t, snap, commands, groups, None) {
-                out.push(match a {
-                    Action::Run(c, params) => Request::Run(c.id, params),
-                    Action::Form(c) => Request::Form(self.form(c)),
-                    Action::Close => return,
                 });
             }
         });
 
-        egui::Panel::left("pq-queries")
-            .default_size(180.0)
-            .show(ui, |ui| {
-                ui.label(RichText::new(Str::Queries.text()).strong());
-                for q in &doc.queries {
-                    let on = self.query.as_deref() == Some(q.name.as_str());
-                    if ui.selectable_label(on, q.name.as_str()).clicked() && !on {
-                        self.query = Some(q.name.clone());
+        if compact {
+            egui::CentralPanel::default().show(ui, |ui| match self.pane {
+                Pane::Preview => self.preview(ui, t, snap, preview, &mut out),
+                Pane::Queries => self.queries(ui, doc),
+                Pane::Steps => self.steps(ui, doc, &mut out),
+                Pane::Script => self.script(ui, doc, t),
+            });
+        } else {
+            egui::Panel::left("pq-queries")
+                .default_size(180.0)
+                .show(ui, |ui| {
+                    ui.label(RichText::new(Str::Queries.text()).strong());
+                    self.queries(ui, doc);
+                });
+            egui::Panel::right("pq-steps")
+                .default_size(220.0)
+                .show(ui, |ui| {
+                    ui.label(RichText::new(Str::AppliedSteps.text()).strong());
+                    self.steps(ui, doc, &mut out);
+                });
+            egui::Panel::bottom("pq-m")
+                .resizable(true)
+                .default_size(150.0)
+                .show(ui, |ui| {
+                    ui.label(RichText::new(Str::QueryM.text()).strong());
+                    self.script(ui, doc, t);
+                });
+            egui::CentralPanel::default()
+                .show(ui, |ui| self.preview(ui, t, snap, preview, &mut out));
+        }
+        out
+    }
+
+    fn ribbon(
+        &mut self,
+        ui: &mut Ui,
+        t: &Tokens,
+        snap: &Snapshot,
+        commands: &'static [Command],
+        compact: bool,
+    ) -> Option<Request> {
+        ui.horizontal(|ui| {
+            for (i, (label, _)) in TABS.iter().enumerate() {
+                if ui.selectable_label(self.tab == i, label.text()).clicked() {
+                    self.tab = i;
+                }
+            }
+        });
+        let path = TABS.get(self.tab).map_or("", |(_, p)| p);
+        let groups = crate::ribbon::groups_at(commands, path);
+        let action = if compact {
+            let mut action = None;
+            ui.horizontal_wrapped(|ui| {
+                for (group, list) in groups {
+                    if let [command] = list.as_slice() {
+                        if let Some(chosen) = crate::ribbon::button(ui, snap, commands, command) {
+                            action = Some(chosen);
+                        }
+                    } else {
+                        ui.menu_button(group, |ui| {
+                            for command in list {
+                                if let Some(chosen) =
+                                    crate::ribbon::button(ui, snap, commands, command)
+                                {
+                                    action = Some(chosen);
+                                    ui.close();
+                                }
+                            }
+                        });
+                    }
+                }
+            });
+            action
+        } else {
+            crate::ribbon::show_groups(ui, t, snap, commands, groups, None)
+        };
+        match action? {
+            Action::Run(c, params) => Some(Request::Run(c.id, params)),
+            Action::Form(c) => Some(Request::Form(self.form(c))),
+            Action::Close => None,
+        }
+    }
+
+    fn queries(&mut self, ui: &mut Ui, doc: &Document) {
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for q in &doc.queries {
+                let on = self.query.as_deref() == Some(q.name.as_str());
+                if ui.selectable_label(on, q.name.as_str()).clicked() && !on {
+                    self.query = Some(q.name.clone());
+                    self.selected = None;
+                    self.grid.column = None;
+                }
+            }
+        });
+    }
+
+    fn selected_index(&self, steps: &[Step]) -> usize {
+        self.selected
+            .filter(|s| *s <= steps.len())
+            .unwrap_or(steps.len())
+    }
+
+    fn steps(&mut self, ui: &mut Ui, doc: &Document, out: &mut Vec<Request>) {
+        let Some(q) = doc
+            .queries
+            .iter()
+            .find(|q| self.query.as_deref() == Some(&q.name))
+        else {
+            return;
+        };
+        let selected = self.selected_index(&q.steps);
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            let names =
+                std::iter::once(Str::SourceStep.text().to_string()).chain(step_names(&q.steps));
+            for (i, name) in names.enumerate() {
+                ui.horizontal(|ui| {
+                    if ui.selectable_label(i == selected, name.as_str()).clicked() {
+                        self.selected = if i == q.steps.len() { None } else { Some(i) };
+                    }
+                    if i > 0
+                        && crate::icons::name(
+                            ui.small_button("×"),
+                            egui::WidgetType::Button,
+                            &Str::DeleteStepNamed.fill(&[&name]),
+                        )
+                        .clicked()
+                    {
+                        out.push(Request::Run(
+                            "query.deleteStep",
+                            json!({"query": q.name, "step": i - 1}),
+                        ));
                         self.selected = None;
                     }
-                }
-            });
-
-        egui::Panel::right("pq-steps")
-            .default_size(220.0)
-            .show(ui, |ui| {
-                ui.label(RichText::new(Str::AppliedSteps.text()).strong());
-                let Some(q) = query else {
-                    return;
-                };
-                let names =
-                    std::iter::once(Str::SourceStep.text().to_string()).chain(step_names(steps));
-                for (i, name) in names.enumerate() {
-                    ui.horizontal(|ui| {
-                        if ui.selectable_label(i == selected, name.as_str()).clicked() {
-                            self.selected = if i == steps.len() { None } else { Some(i) };
-                        }
-                        if i > 0
-                            && crate::icons::name(
-                                ui.small_button("×"),
-                                egui::WidgetType::Button,
-                                &Str::DeleteStepNamed.fill(&[&name]),
-                            )
-                            .clicked()
-                        {
-                            out.push(Request::Run(
-                                "query.deleteStep",
-                                json!({"query": q.name, "step": i - 1}),
-                            ));
-                            self.selected = None;
-                        }
-                    });
-                }
-            });
-
-        egui::Panel::bottom("pq-m")
-            .resizable(true)
-            .default_size(150.0)
-            .show(ui, |ui| {
-                ui.label(RichText::new(Str::QueryM.text()).strong());
-                let m = self
-                    .query
-                    .as_deref()
-                    .and_then(|n| metriccraft_engine::query_m(doc, n))
-                    .unwrap_or_default();
-                egui::ScrollArea::both().show(ui, |ui| {
-                    let job = m_colour(&m, t, &FontId::monospace(13.0));
-                    ui.label(job);
                 });
-            });
-
-        egui::CentralPanel::default().show(ui, |ui| {
-            let Some(q) = query else {
-                ui.label(RichText::new(Str::NoQueries.text()).color(t.muted));
-                return;
-            };
-            let want = (q.name.clone(), at, snap.seq);
-            if self.asked.as_ref() != Some(&want) {
-                out.push(Request::Preview(q.name.clone(), at));
-                self.asked = Some(want);
-            }
-            match preview.filter(|p| p.query == q.name && p.step == at) {
-                Some(PreviewOut { result: Ok(p), .. }) => {
-                    let key = format!("{}#{at:?}", q.name);
-                    let label = Str::PreviewOf.fill(&[&q.name]);
-                    let error = |row: usize, col: usize| p.error(row, col).map(str::to_string);
-                    self.grid.show_batch(
-                        ui,
-                        t,
-                        &key,
-                        &label,
-                        &p.batch,
-                        &|_| (String::new(), false),
-                        &error,
-                    );
-                }
-                Some(PreviewOut { result: Err(e), .. }) => {
-                    ui.label(RichText::new(e.as_str()).color(t.danger));
-                }
-                None => {
-                    ui.label(RichText::new(Str::LoadingPreview.text()).color(t.muted));
-                }
             }
         });
-        out
+    }
+
+    fn script(&self, ui: &mut Ui, doc: &Document, t: &Tokens) {
+        let m = self
+            .query
+            .as_deref()
+            .and_then(|n| metriccraft_engine::query_m(doc, n))
+            .unwrap_or_default();
+        egui::ScrollArea::both().show(ui, |ui| {
+            ui.label(m_colour(&m, t, &FontId::monospace(13.0)));
+        });
+    }
+
+    fn preview(
+        &mut self,
+        ui: &mut Ui,
+        t: &Tokens,
+        snap: &Snapshot,
+        preview: Option<&PreviewOut>,
+        out: &mut Vec<Request>,
+    ) {
+        let Some(q) = snap
+            .doc
+            .queries
+            .iter()
+            .find(|q| self.query.as_deref() == Some(&q.name))
+        else {
+            ui.label(RichText::new(Str::NoQueries.text()).color(t.muted));
+            return;
+        };
+        // The Preview's step: None denotes Source.
+        let at = self.selected_index(&q.steps).checked_sub(1);
+        let want = (q.name.clone(), at, snap.seq);
+        if self.asked.as_ref() != Some(&want) {
+            out.push(Request::Preview(q.name.clone(), at));
+            self.asked = Some(want);
+        }
+        match preview.filter(|p| p.query == q.name && p.step == at) {
+            Some(PreviewOut { result: Ok(p), .. }) => {
+                let key = format!("{}#{at:?}", q.name);
+                let label = Str::PreviewOf.fill(&[&q.name]);
+                let error = |row: usize, col: usize| p.error(row, col).map(str::to_string);
+                self.grid.show_batch(
+                    ui,
+                    t,
+                    &key,
+                    &label,
+                    &p.batch,
+                    &|_| (String::new(), false),
+                    &error,
+                );
+            }
+            Some(PreviewOut { result: Err(e), .. }) => {
+                ui.label(RichText::new(e.as_str()).color(t.danger));
+            }
+            None => {
+                ui.label(RichText::new(Str::LoadingPreview.text()).color(t.muted));
+            }
+        }
     }
 
     /// `c`'s form with the selected Query, and the picked column where it takes columns.
