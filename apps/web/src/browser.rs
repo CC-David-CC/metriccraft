@@ -67,7 +67,10 @@ impl WebHandle {
                     let engine = Engine::new(app, move || repaint.request_repaint());
                     let dark = web_sys::window()
                         .and_then(|window| {
-                            window.match_media("(prefers-color-scheme: dark)").ok().flatten()
+                            window
+                                .match_media("(prefers-color-scheme: dark)")
+                                .ok()
+                                .flatten()
                         })
                         .is_some_and(|media| media.matches());
                     let prefs = Prefs {
