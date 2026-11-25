@@ -11,13 +11,17 @@ use metriccraft_ui_egui::worker::Engine;
 use metriccraft_ui_egui::{Prefs, Shell};
 
 fn harness() -> Harness<'static, Shell> {
+    harness_at(1280.0)
+}
+
+fn harness_at(width: f32) -> Harness<'static, Shell> {
     let shell = Shell::new(
         Engine::new(App::new(), || {}),
         Prefs::default(),
         (None, Vec::new()),
     );
     let mut h = Harness::builder()
-        .with_size(egui::vec2(1280.0, 800.0))
+        .with_size(egui::vec2(width, 800.0))
         .build_ui_state(
             |ui, shell: &mut Shell| {
                 shell.logic(ui.ctx());
@@ -38,6 +42,31 @@ fn wait(h: &mut Harness<'_, Shell>, done: impl Fn(&Shell) -> bool) {
     }
     h.step();
     assert!(done(h.state()), "timed out");
+}
+
+#[test]
+fn compact_report_keeps_the_canvas_and_panes_reachable() {
+    let mut h = harness_at(266.0);
+    assert!(h.query_by_label("Visualizations").is_none());
+    let page = h.get_by_role_and_label(Role::Button, "New page");
+    assert!(page.rect().right() <= 266.0);
+    page.click();
+    h.run();
+    wait(&mut h, |s| s.snapshot().doc.report.pages.len() == 1);
+    h.get_by_label("Panes").click();
+    h.run();
+    h.get_by_label("Visualizations");
+    h.get_by_role_and_label(Role::Button, "Data").click();
+    h.run();
+    h.get_by_label("No tables yet. Get data to add one.");
+    assert!(
+        h.query_by_role_and_label(Role::Button, "New page")
+            .is_none()
+    );
+    h.get_by_role_and_label(Role::Button, "Report").click();
+    h.run();
+    h.get_by_role_and_label(Role::Button, "New page");
+    assert_eq!(h.state().snapshot().doc.report.pages.len(), 1);
 }
 
 #[test]

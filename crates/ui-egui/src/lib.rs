@@ -99,6 +99,11 @@ enum Closing {
 /// The commands that load data, with progress and Cancel.
 const LOADS: [&str; 3] = ["home.getData", "home.refresh", "home.closeApply"];
 
+/// The narrow layout keeps the work area independent of the docked panes.
+fn compact_layout(ctx: &egui::Context) -> bool {
+    ctx.content_rect().width() < 600.0
+}
+
 /// The window.
 pub struct Shell {
     engine: Engine,
@@ -117,6 +122,8 @@ pub struct Shell {
     /// Set when the window may close now; the app closes it.
     pub quit_requested: bool,
     dock: egui_dock::DockState<Pane>,
+    compact_panes: bool,
+    compact_pane: Pane,
     /// The Table picked for the Table view.
     table: Option<String>,
     canvas: canvas::Canvas,
@@ -185,6 +192,8 @@ impl Shell {
             closing: Closing::No,
             quit_requested: false,
             dock,
+            compact_panes: false,
+            compact_pane: Pane::Visualizations,
             table: None,
             canvas: canvas::Canvas::default(),
             grid: grid::Grid::default(),
@@ -547,6 +556,9 @@ impl Shell {
                     (Some(r), true) => (r + 1) % keys::REGIONS,
                     (Some(r), false) => (r + keys::REGIONS - 1) % keys::REGIONS,
                 };
+                if compact_layout(ctx) && n != 0 {
+                    self.compact_panes = n == 2;
+                }
                 self.region = Some(n);
                 ctx.memory_mut(|m| m.request_focus(keys::region_id(n)));
             }
@@ -629,6 +641,7 @@ impl Shell {
         let t = self.tokens;
         let snap = Arc::clone(&self.snap);
         let mut action: Option<Action> = None;
+        let compact = compact_layout(ui.ctx());
 
         egui::Panel::top("ribbon")
             .frame(
@@ -638,7 +651,7 @@ impl Shell {
             )
             .show(ui, |ui| {
                 keys::anchor(ui, 0, Str::RegionRibbon.text());
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.menu_button(Str::TabFile.text(), |ui| {
                         for c in ribbon::file_menu(self.commands) {
                             if let Some(a) = ribbon::button(ui, &snap, self.commands, c) {
@@ -662,9 +675,21 @@ impl Shell {
                         }
                     }
                 });
+                if compact {
+                    ui.horizontal_wrapped(|ui| {
+                        for view in View::ALL {
+                            let selected = !self.compact_panes && self.prefs.view == view;
+                            if ui.selectable_label(selected, view.label().text()).clicked() {
+                                self.select_view(view);
+                                self.compact_panes = false;
+                            }
+                        }
+                        ui.toggle_value(&mut self.compact_panes, Str::RegionPanes.text());
+                    });
+                }
                 ui.add_space(4.0);
                 if self.tab == Tab::View {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label(Str::AppTheme.text());
                         let mut mode = self.prefs.theme;
                         ui.selectable_value(&mut mode, Mode::Light, Str::ThemeLight.text());
@@ -674,32 +699,42 @@ impl Shell {
                         }
                     });
                 } else {
-                    ui.horizontal_top(|ui| {
-                        let tips = self.keytips.level == Some(keys::Level::Buttons(self.tab));
-                        let mut first = 0;
-                        if self.tab == Tab::Home {
-                            let icon = icons::Icon::Table;
-                            let label = Str::TransformData.text();
-                            ui.vertical(|ui| {
-                                let r = icons::big_button(ui, icon, label, true, &t);
-                                if r.clicked() {
-                                    self.pq.open = true;
-                                }
-                                if tips {
-                                    keys::badge(ui, r.rect, 'A', &t);
-                                }
-                                let group = RichText::new(Str::PowerQueryGroup.text());
-                                ui.label(group.small().color(t.muted));
-                            });
-                            ui.separator();
-                            first = 1;
-                        }
-                        let tips = tips.then_some(first);
-                        if let Some(a) = ribbon::show(ui, &t, &snap, self.commands, self.tab, tips)
-                        {
-                            action = Some(a);
-                        }
-                    });
+                    let mut commands = |ui: &mut Ui| {
+                        ui.horizontal_top(|ui| {
+                            let tips = self.keytips.level == Some(keys::Level::Buttons(self.tab));
+                            let mut first = 0;
+                            if self.tab == Tab::Home {
+                                let icon = icons::Icon::Table;
+                                let label = Str::TransformData.text();
+                                ui.vertical(|ui| {
+                                    let r = icons::big_button(ui, icon, label, true, &t);
+                                    if r.clicked() {
+                                        self.pq.open = true;
+                                    }
+                                    if tips {
+                                        keys::badge(ui, r.rect, 'A', &t);
+                                    }
+                                    let group = RichText::new(Str::PowerQueryGroup.text());
+                                    ui.label(group.small().color(t.muted));
+                                });
+                                ui.separator();
+                                first = 1;
+                            }
+                            let tips = tips.then_some(first);
+                            if let Some(a) =
+                                ribbon::show(ui, &t, &snap, self.commands, self.tab, tips)
+                            {
+                                action = Some(a);
+                            }
+                        });
+                    };
+                    if compact {
+                        egui::ScrollArea::horizontal()
+                            .auto_shrink([false, true])
+                            .show(ui, commands);
+                    } else {
+                        commands(ui);
+                    }
                 }
             });
 
@@ -738,7 +773,7 @@ impl Shell {
                     .inner_margin(egui::Margin::symmetric(8, 3)),
             )
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     let text = match (snap.busy, &self.status) {
                         (Some(id), _) => Str::Working.fill(&[self.label_of(id)]),
                         (None, Some(s)) => s.clone(),
@@ -766,7 +801,7 @@ impl Shell {
                         ui.ctx()
                             .request_repaint_after(std::time::Duration::from_millis(100));
                     }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let details = |ui: &mut Ui| {
                         if snap.dirty {
                             ui.label(RichText::new(Str::Unsaved.text()).color(t.muted));
                         }
@@ -781,74 +816,58 @@ impl Shell {
                                 Str::PageNumber.fill(&[&n.to_string(), &pages.len().to_string()]);
                             ui.label(RichText::new(label).color(t.muted));
                         }
-                    });
+                    };
+                    if compact {
+                        details(ui);
+                    } else {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), details);
+                    }
                 });
             });
 
-        egui::Panel::left("views")
-            .resizable(false)
-            .exact_size(84.0)
-            .frame(egui::Frame::NONE.fill(t.panel).inner_margin(6))
-            .show(ui, |ui| {
-                for view in View::ALL {
-                    let on = self.prefs.view == view;
-                    let icon = match view {
-                        View::Report => icons::Icon::Report,
-                        View::Table => icons::Icon::Table,
-                        View::Model => icons::Icon::Model,
-                    };
-                    let r = icons::big_button(ui, icon, view.label().text(), true, &t);
-                    if on {
-                        let bar = egui::Rect::from_min_size(
-                            r.rect.left_top() - egui::vec2(5.0, 0.0),
-                            egui::vec2(3.0, r.rect.height()),
-                        );
-                        ui.painter().rect_filled(bar, 1.0, t.accent);
-                    }
-                    if r.clicked() {
-                        self.prefs.view = view;
-                        if view != View::Table && self.tab == Tab::ColumnTools {
-                            self.tab = Tab::Home;
+        if !compact {
+            egui::Panel::left("views")
+                .resizable(false)
+                .exact_size(84.0)
+                .frame(egui::Frame::NONE.fill(t.panel).inner_margin(6))
+                .show(ui, |ui| {
+                    for view in View::ALL {
+                        let on = self.prefs.view == view;
+                        let icon = match view {
+                            View::Report => icons::Icon::Report,
+                            View::Table => icons::Icon::Table,
+                            View::Model => icons::Icon::Model,
+                        };
+                        let r = icons::big_button(ui, icon, view.label().text(), true, &t);
+                        if on {
+                            let bar = egui::Rect::from_min_size(
+                                r.rect.left_top() - egui::vec2(5.0, 0.0),
+                                egui::vec2(3.0, r.rect.height()),
+                            );
+                            ui.painter().rect_filled(bar, 1.0, t.accent);
+                        }
+                        if r.clicked() {
+                            self.select_view(view);
                         }
                     }
-                }
-            });
+                });
 
-        egui::Panel::right("panes")
-            .default_size(280.0)
-            .resizable(true)
-            .frame(egui::Frame::NONE.fill(t.panel))
-            .show(ui, |ui| {
-                keys::anchor(ui, 2, Str::RegionPanes.text());
-                let mut viewer = PaneViewer {
-                    t,
-                    snap: &snap,
-                    table: &mut self.table,
-                    selected: self.canvas.selected.as_deref(),
-                    out: Vec::new(),
-                    open: None,
-                };
-                egui_dock::DockArea::new(&mut self.dock)
-                    .id(egui::Id::new("panes-dock"))
-                    .style(egui_dock::Style::from_egui(ui.style()))
-                    .show_close_buttons(false)
-                    .show_leaf_close_all_buttons(false)
-                    .show_leaf_collapse_buttons(false)
-                    .show_inside(ui, &mut viewer);
-                let open = viewer.open.take();
-                for (id, params) in viewer.out {
-                    self.engine.run(id, params);
-                }
-                if let Some(f) = open {
-                    self.open_formula(f);
-                }
-            });
+            egui::Panel::right("panes")
+                .default_size(280.0)
+                .resizable(true)
+                .frame(egui::Frame::NONE.fill(t.panel))
+                .show(ui, |ui| self.panes(ui, &t, &snap, false));
+        }
 
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(t.well))
             .show(ui, |ui| {
-                keys::anchor(ui, 1, self.prefs.view.label().text());
-                self.view(ui, &t, &snap, &mut action);
+                if compact && self.compact_panes {
+                    self.panes(ui, &t, &snap, true);
+                } else {
+                    keys::anchor(ui, 1, self.prefs.view.label().text());
+                    self.view(ui, &t, &snap, &mut action, compact);
+                }
             });
 
         self.show_toasts(ui, &t);
@@ -876,10 +895,62 @@ impl Shell {
     }
 
     /// The View picked on the rail.
-    fn view(&mut self, ui: &mut Ui, t: &Tokens, snap: &Snapshot, action: &mut Option<Action>) {
+    fn select_view(&mut self, view: View) {
+        self.prefs.view = view;
+        if view != View::Table && self.tab == Tab::ColumnTools {
+            self.tab = Tab::Home;
+        }
+    }
+
+    fn panes(&mut self, ui: &mut Ui, t: &Tokens, snap: &Snapshot, compact: bool) {
+        keys::anchor(ui, 2, Str::RegionPanes.text());
+        if compact {
+            ui.horizontal_wrapped(|ui| {
+                for pane in [Pane::Visualizations, Pane::Data, Pane::Filters] {
+                    ui.selectable_value(&mut self.compact_pane, pane, pane.label().text());
+                }
+            });
+            ui.separator();
+        }
+        let mut viewer = PaneViewer {
+            t: *t,
+            snap,
+            table: &mut self.table,
+            selected: self.canvas.selected.as_deref(),
+            out: Vec::new(),
+            open: None,
+        };
+        if compact {
+            egui_dock::TabViewer::ui(&mut viewer, ui, &mut self.compact_pane);
+        } else {
+            egui_dock::DockArea::new(&mut self.dock)
+                .id(egui::Id::new("panes-dock"))
+                .style(egui_dock::Style::from_egui(ui.style()))
+                .show_close_buttons(false)
+                .show_leaf_close_all_buttons(false)
+                .show_leaf_collapse_buttons(false)
+                .show_inside(ui, &mut viewer);
+        }
+        let open = viewer.open.take();
+        for (id, params) in viewer.out {
+            self.engine.run(id, params);
+        }
+        if let Some(f) = open {
+            self.open_formula(f);
+        }
+    }
+
+    fn view(
+        &mut self,
+        ui: &mut Ui,
+        t: &Tokens,
+        snap: &Snapshot,
+        action: &mut Option<Action>,
+        compact: bool,
+    ) {
         match self.prefs.view {
             View::Report => {
-                if let Some(a) = self.page_tabs(ui, t, snap) {
+                if let Some(a) = self.page_tabs(ui, t, snap, compact) {
                     *action = Some(a);
                 }
                 self.report(ui, t, snap);
@@ -970,8 +1041,33 @@ impl Shell {
     }
 
     /// Page tabs above the canvas; clicking one makes it current, `+` inserts a Page.
-    fn page_tabs(&mut self, ui: &mut Ui, t: &Tokens, snap: &Snapshot) -> Option<Action> {
+    fn page_tabs(
+        &mut self,
+        ui: &mut Ui,
+        t: &Tokens,
+        snap: &Snapshot,
+        compact: bool,
+    ) -> Option<Action> {
         let mut action = None;
+        let current = views::current_page(&snap.doc).map(|p| p.id.clone());
+        let mut selected_page = None;
+        let commands = self.commands;
+        let mut tabs = |ui: &mut Ui| {
+            for page in &snap.doc.report.pages {
+                let on = current.as_deref() == Some(page.id.as_str());
+                if ui.selectable_label(on, page.name.as_str()).clicked() && !on {
+                    selected_page = Some(page.id.as_str());
+                }
+            }
+        };
+        let mut add_page = |ui: &mut Ui| {
+            if let Some(c) = commands.iter().find(|c| c.id == "insert.newPage") {
+                let r = ui.add_enabled(snap.enabled(commands, c.id), egui::Button::new("+"));
+                if icons::name(r, egui::WidgetType::Button, c.label).clicked() {
+                    action = Some(palette::invoke(c));
+                }
+            }
+        };
         egui::Panel::bottom("page-tabs")
             .frame(
                 egui::Frame::NONE
@@ -980,26 +1076,25 @@ impl Shell {
             )
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    let current = views::current_page(&snap.doc).map(|p| p.id.clone());
-                    for page in &snap.doc.report.pages {
-                        let on = current.as_deref() == Some(page.id.as_str());
-                        if ui.selectable_label(on, page.name.as_str()).clicked() && !on {
-                            self.engine.run("page.setCurrent", json!({"page": page.id}));
+                    if compact {
+                        add_page(ui);
+                        egui::ScrollArea::horizontal().show(ui, |ui| ui.horizontal(tabs));
+                    } else {
+                        tabs(ui);
+                        add_page(ui);
+                        if current.is_some() {
+                            let layout = egui::Layout::right_to_left(egui::Align::Center);
+                            ui.with_layout(layout, |ui| self.zoom_controls(ui));
                         }
-                    }
-                    if let Some(c) = self.commands.iter().find(|c| c.id == "insert.newPage") {
-                        let r = ui
-                            .add_enabled(snap.enabled(self.commands, c.id), egui::Button::new("+"));
-                        if icons::name(r, egui::WidgetType::Button, c.label).clicked() {
-                            action = Some(palette::invoke(c));
-                        }
-                    }
-                    if current.is_some() {
-                        let layout = egui::Layout::right_to_left(egui::Align::Center);
-                        ui.with_layout(layout, |ui| self.zoom_controls(ui));
                     }
                 });
+                if compact && current.is_some() {
+                    ui.horizontal_wrapped(|ui| self.zoom_controls(ui));
+                }
             });
+        if let Some(page) = selected_page {
+            self.engine.run("page.setCurrent", json!({"page": page}));
+        }
         action
     }
 

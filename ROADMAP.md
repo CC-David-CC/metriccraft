@@ -1,6 +1,6 @@
 # Roadmap
 
-Last reviewed: 2026-10-16 · Last updated: 2026-10-16 · Change list: [Revision history](#revision-history)
+Last reviewed: 2026-10-16 · Last updated: 2026-11-25 · Change list: [Revision history](#revision-history)
 
 **Stage:** pre-alpha, working towards the first preview build (`v0.1.0-preview.1`) and then v0.1.
 
@@ -59,4 +59,5 @@ Control channel → MCP server → web build → fuzz soak, acceptance run and v
 
 | Date       | Change                                                                  |
 |------------|-------------------------------------------------------------------------|
+| 2026-11-25 | Keep report views and panes reachable in narrow windows.                   |
 | 2026-10-16 | First version: status, headline numbers, milestones, after v0.1, log.   |
