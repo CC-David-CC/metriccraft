@@ -3,7 +3,7 @@ use std::path::Path;
 use std::rc::Rc;
 
 use metriccraft_engine::{App, excel_items_bytes};
-use metriccraft_ui_egui::{Prefs, Shell, worker::Engine};
+use metriccraft_ui_egui::{Prefs, Shell, theme::Mode, worker::Engine};
 use serde_json::{Value, json};
 use wasm_bindgen::prelude::*;
 
@@ -65,7 +65,16 @@ impl WebHandle {
                     let mut app = App::new();
                     app.set_memory_cap(MODEL_LIMIT);
                     let engine = Engine::new(app, move || repaint.request_repaint());
-                    let mut shell = Shell::new(engine, Prefs::default(), Default::default())
+                    let dark = web_sys::window()
+                        .and_then(|window| {
+                            window.match_media("(prefers-color-scheme: dark)").ok().flatten()
+                        })
+                        .is_some_and(|media| media.matches());
+                    let prefs = Prefs {
+                        theme: if dark { Mode::Dark } else { Mode::Light },
+                        ..Prefs::default()
+                    };
+                    let mut shell = Shell::new(engine, prefs, Default::default())
                         .with_browser_files(Box::new(move |id| {
                             if request.get().is_none() {
                                 request.set(Some(id));
